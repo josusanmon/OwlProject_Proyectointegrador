@@ -1,20 +1,15 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using System.IO.Ports;
 
 /// <summary>
-/// Control arcade de la combi.
+/// Control arcade de la combi con teclado y control Arduino (puerto serie).
 ///
-/// Cambios respecto a la version original (revision):
-///  - Ya no se fija la velocidad de golpe: la combi acelera, frena y se
-///    detiene sola poco a poco (inercia).
-///  - El giro depende de la velocidad: parada no gira (no es un tanque) y en
-///    reversa el volante se invierte, como en un vehiculo real.
-///  - "Agarre" lateral: elimina el derrape poco a poco en lugar de borrarlo,
-///    asi los choques empujan a la combi en vez de ignorarse.
-///  - Freno de mano con Espacio y soporte para flechas.
-///  - Expone la velocidad actual (km/h) para el HUD.
-/// Los nombres de los campos originales se conservan para no perder los
-/// valores ya ajustados en la escena.
+/// - La combi acelera, frena y se detiene sola poco a poco (inercia).
+/// - El giro depende de la velocidad: parada no gira y en reversa se invierte.
+/// - "Agarre" lateral: elimina el derrape poco a poco.
+/// - Freno de mano con Espacio (teclado) o boton B (Arduino).
+/// - Expone la velocidad actual (km/h) para el HUD.
 /// </summary>
 [RequireComponent(typeof(Rigidbody))]
 public class CombiController : MonoBehaviour
@@ -43,6 +38,12 @@ public class CombiController : MonoBehaviour
     // Largo de la combi: prueba (0,0,1) o (0,0,-1)
     public Vector3 ejeFrente = new Vector3(0f, 0f, 1f);
 
+    [Header("Control Arduino")]
+    public bool usarArduino = true;
+    [Tooltip("Puerto que aparece en Arduino IDE > Herramientas > Puerto (ej. COM3)")]
+    public string puerto = "COM9";
+    public int baudios = 115200;
+
     /// <summary>Velocidad hacia adelante en km/h (negativa en reversa).</summary>
     public float VelocidadKmh => velocidadAdelante * 3.6f;
 
@@ -55,7 +56,7 @@ public class CombiController : MonoBehaviour
     /// <summary>Entrada del acelerador: 1 = W, -1 = S, 0 = nada.</summary>
     public float Avance => avance;
 
-    /// <summary>Freno de mano (Espacio) presionado.</summary>
+    /// <summary>Freno de mano (Espacio / boton B) presionado.</summary>
     public bool FrenoDeMano => freno;
 
     /// <summary>True si la combi esta frenando (para las luces de freno).</summary>
@@ -66,8 +67,15 @@ public class CombiController : MonoBehaviour
     Rigidbody rb;
     float avance;       // 1 = W, -1 = S
     float giro;         // -1 = A, 1 = D
-    bool freno;         // Espacio
+    bool freno;         // Espacio / B
     float velocidadAdelante;
+
+    // --- Arduino ---
+    SerialPort sp;
+    int estadoArduino;  // bits: 1=arriba 2=izq 4=abajo 8=der 16=B 32=A
+
+    /// <summary>Boton A del control (libre para otra funcion).</summary>
+    public bool BotonA => (estadoArduino & 32) != 0;
 
     void Awake()
     {
@@ -78,16 +86,63 @@ public class CombiController : MonoBehaviour
         rb.collisionDetectionMode = CollisionDetectionMode.Continuous;
     }
 
+    void Start()
+    {
+        if (!usarArduino) return;
+        try
+        {
+            sp = new SerialPort(puerto, baudios);
+            sp.ReadTimeout = 5;
+            sp.Open();
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogWarning("No se pudo abrir " + puerto + ": " + e.Message);
+            sp = null;
+        }
+    }
+
+    void OnDestroy()
+    {
+        if (sp != null && sp.IsOpen) sp.Close();
+    }
+
+    void LeerArduino()
+    {
+        if (sp == null || !sp.IsOpen) return;
+        try
+        {
+            int ultimo = -1;
+            while (sp.BytesToRead > 0) ultimo = sp.ReadByte();
+            if (ultimo >= 0) estadoArduino = ultimo;
+        }
+        catch (System.Exception) { }
+    }
+
     void Update()
     {
-        Keyboard teclado = Keyboard.current;
-        if (teclado == null) return;
+        bool arriba = false, abajo = false, izq = false, der = false, espacio = false;
 
-        avance = (Presionada(teclado.wKey, teclado.upArrowKey) ? 1f : 0f)
-               - (Presionada(teclado.sKey, teclado.downArrowKey) ? 1f : 0f);
-        giro   = (Presionada(teclado.dKey, teclado.rightArrowKey) ? 1f : 0f)
-               - (Presionada(teclado.aKey, teclado.leftArrowKey) ? 1f : 0f);
-        freno  = teclado.spaceKey.isPressed;
+        Keyboard teclado = Keyboard.current;
+        if (teclado != null)
+        {
+            arriba  = Presionada(teclado.wKey, teclado.upArrowKey);
+            abajo   = Presionada(teclado.sKey, teclado.downArrowKey);
+            der     = Presionada(teclado.dKey, teclado.rightArrowKey);
+            izq     = Presionada(teclado.aKey, teclado.leftArrowKey);
+            espacio = teclado.spaceKey.isPressed;
+        }
+
+        LeerArduino();
+        arriba  |= (estadoArduino & 1)  != 0;
+        izq     |= (estadoArduino & 2)  != 0;
+        abajo   |= (estadoArduino & 4)  != 0;
+        der     |= (estadoArduino & 8)  != 0;
+        espacio |= (estadoArduino & 16) != 0;
+
+        avance = (arriba ? 1f : 0f) - (abajo ? 1f : 0f);
+        giro   = (der ? 1f : 0f) - (izq ? 1f : 0f);
+        freno  = espacio;
     }
 
     static bool Presionada(UnityEngine.InputSystem.Controls.KeyControl a,
