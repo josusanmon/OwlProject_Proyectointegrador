@@ -33,6 +33,8 @@ Juego de conducción de una combi en Unity.
 | Frenar / reversa | S / ↓ |
 | Girar izquierda / derecha | A, D / ← → |
 | Freno de mano | Espacio |
+| Derrapar (mientras giras) | Shift / botón A del control Arduino |
+| Turbo de derrape | Mantén el derrape y suelta Shift: las chispas de las llantas cambian a azul, naranja o rojo según el tiempo y, al soltar, sale el turbo (más tiempo = turbo más fuerte). Al arrancar el turbo la cámara se acerca, tiembla mientras dura, salen llamas de las esquinas traseras, el frente de la combi se levanta un poco y, en el nivel 3, aparecen líneas luminosas rojas, naranjas y amarillas |
 | Encender / apagar faros | L |
 
 ## Estado actual

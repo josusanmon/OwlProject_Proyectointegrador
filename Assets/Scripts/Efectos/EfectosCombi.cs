@@ -33,6 +33,20 @@ public class EfectosCombi : MonoBehaviour
     public bool humoEscape = true;
     public bool humoLlantas = true;
 
+    [Header("Chispas del derrape (cargan el turbo)")]
+    public bool chispasDerrape = true;
+    public Color colorChispaInicial = new Color(1f, 0.85f, 0.45f);   // derrape sin carga
+    public Color colorNivel1 = new Color(0.25f, 0.6f, 1f);           // azul
+    public Color colorNivel2 = new Color(1f, 0.55f, 0.1f);           // naranja
+    public Color colorNivel3 = new Color(1f, 0.12f, 0.08f);          // rojo
+    [Tooltip("Brillo de chispas, llamas y lineas (con Bloom se ven mas luminosas)")]
+    public float brillo = 2.5f;
+
+    [Header("Turbo: llamas y lineas de velocidad")]
+    public bool llamasTurbo = true;
+    [Tooltip("Lineas luminosas que siguen a la combi (solo en el turbo nivel 3)")]
+    public bool lineasVelocidad = true;
+
     [Header("Reflejos dinamicos")]
     public bool reflejosDinamicos = true;
     [Tooltip("Segundos entre actualizaciones del Reflection Probe")]
@@ -44,6 +58,14 @@ public class EfectosCombi : MonoBehaviour
     MaterialPropertyBlock bloque;
     ParticleSystem escape;
     readonly List<ParticleSystem> humoRuedas = new List<ParticleSystem>();
+    readonly List<ParticleSystem> chispasRuedas = new List<ParticleSystem>();
+    readonly List<ParticleSystem> brillosRuedas = new List<ParticleSystem>();
+    readonly List<ParticleSystem> llamas = new List<ParticleSystem>();
+    readonly List<TrailRenderer> lineas = new List<TrailRenderer>();
+    Material materialBrillo;
+    int nivelCargaPrevio;
+    int nivelTurboPrevio;
+    int nivelLlamaAplicado = -1;
     ReflectionProbe sonda;
     float siguienteReflejo;
     bool estabaFrenando;
@@ -94,6 +116,43 @@ public class EfectosCombi : MonoBehaviour
                     humoRuedas.Add(ps);
                 }
             }
+            materialBrillo = CrearMaterialBrillo(humo, brillo);
+
+            if (chispasDerrape)
+            {
+                foreach (float lado2 in new[] { -1f, 1f })
+                {
+                    Vector3 posRueda = centro - frente * (largo * 0.6f) + lado * (ancho * 0.8f * lado2) - arriba * (alto * 0.95f);
+                    Vector3 dirChispas = (-frente * 0.6f + lado * lado2 * 0.5f + arriba * 0.7f).normalized;
+                    chispasRuedas.Add(CrearChispas("Chispas Llanta", posRueda, dirChispas, materialBrillo));
+                    brillosRuedas.Add(CrearBrillo("Brillo Llanta", posRueda + arriba * (alto * 0.15f), materialBrillo));
+                }
+            }
+
+            if (llamasTurbo)
+            {
+                // La combi no tiene escapes: se simulan dos, en las esquinas traseras de abajo
+                foreach (float lado3 in new[] { -1f, 1f })
+                {
+                    Vector3 posLlama = centro - frente * (largo * 1.0f) + lado * (ancho * 0.75f * lado3) - arriba * (alto * 0.7f);
+                    llamas.Add(CrearLlama("Llama Turbo", posLlama, -frente, materialBrillo));
+                }
+            }
+
+            if (lineasVelocidad)
+            {
+                Vector3[] puntosLineas =
+                {
+                    lado * (ancho * 1.02f) + arriba * (alto * 0.5f) + frente * (largo * 0.2f),
+                    lado * (-ancho * 1.02f) + arriba * (alto * 0.5f) + frente * (largo * 0.2f),
+                    lado * (ancho * 1.02f) - arriba * (alto * 0.4f) - frente * (largo * 0.5f),
+                    lado * (-ancho * 1.02f) - arriba * (alto * 0.4f) - frente * (largo * 0.5f),
+                    lado * (ancho * 0.7f) + arriba * (alto * 1.05f) - frente * (largo * 0.7f),
+                    lado * (-ancho * 0.7f) + arriba * (alto * 1.05f) - frente * (largo * 0.7f)
+                };
+                foreach (Vector3 punto in puntosLineas)
+                    lineas.Add(CrearLinea(centro + punto, materialBrillo));
+            }
         }
         else
         {
@@ -131,13 +190,67 @@ public class EfectosCombi : MonoBehaviour
             em.rateOverTime = 6f + 40f * Mathf.Max(0f, Mathf.Abs(combi.Avance)) * (1f - combi.VelocidadNormalizada * 0.7f);
         }
 
-        // Humo de llantas con freno de mano y velocidad
-        float derrape = combi.FrenoDeMano ? Mathf.InverseLerp(3f, 12f, Mathf.Abs(combi.VelocidadAdelante)) : 0f;
+        // Humo de llantas con freno de mano o derrape, segun la velocidad
+        float derrape = (combi.FrenoDeMano || combi.Derrapando) ? Mathf.InverseLerp(3f, 12f, Mathf.Abs(combi.VelocidadAdelante)) : 0f;
         foreach (var ps in humoRuedas)
         {
             var em = ps.emission;
             em.rateOverTime = 60f * derrape;
         }
+
+        // --- Chispas del derrape: el color y la fuerza indican el nivel del turbo ---
+        int nivelCarga = combi.NivelCargaDerrape;
+        if (chispasDerrape)
+        {
+            bool chispeando = combi.Derrapando;
+            Color colorNivelActual = ColorNivel(nivelCarga);
+            float fuerza = 1f + nivelCarga * 0.5f;   // mas grandes e intensas con cada nivel
+            bool subioNivel = chispeando && nivelCarga > nivelCargaPrevio;
+
+            for (int idx = 0; idx < chispasRuedas.Count; idx++)
+            {
+                ParticleSystem chispa = chispasRuedas[idx];
+                var principal = chispa.main;
+                principal.startColor = colorNivelActual;
+                principal.startSize = new ParticleSystem.MinMaxCurve(0.1f * fuerza, 0.18f * fuerza);
+                var emision = chispa.emission;
+                emision.rateOverTime = chispeando ? 50f + 60f * nivelCarga : 0f;
+                if (subioNivel) chispa.Emit(30);
+
+                ParticleSystem resplandor = brillosRuedas[idx];
+                var principalBrillo = resplandor.main;
+                principalBrillo.startColor = colorNivelActual;
+                principalBrillo.startSize = 0.6f + 0.35f * nivelCarga;
+                var emisionBrillo = resplandor.emission;
+                emisionBrillo.rateOverTime = chispeando ? 30f : 0f;
+                if (subioNivel) resplandor.Emit(3);
+            }
+        }
+        nivelCargaPrevio = nivelCarga;
+
+        // --- Turbo: llamas en las esquinas traseras y lineas luminosas (solo nivel 3) ---
+        int nivelTurbo = combi.NivelTurboActivo;
+        if (llamasTurbo)
+        {
+            if (nivelTurbo > 0 && nivelTurbo != nivelLlamaAplicado)
+            {
+                foreach (ParticleSystem llamaEstilo in llamas) AplicarEstiloLlama(llamaEstilo, nivelTurbo);
+                nivelLlamaAplicado = nivelTurbo;
+            }
+            bool arranco = nivelTurbo > 0 && nivelTurboPrevio == 0;
+            foreach (ParticleSystem llamaEmisor in llamas)
+            {
+                var emisionLlama = llamaEmisor.emission;
+                emisionLlama.rateOverTime = nivelTurbo > 0 ? 120f + 70f * nivelTurbo : 0f;
+                if (arranco) llamaEmisor.Emit(30 + 15 * nivelTurbo);   // estallido al arrancar
+            }
+        }
+        if (lineasVelocidad)
+        {
+            bool lineasActivas = nivelTurbo == 3;
+            foreach (TrailRenderer linea in lineas) linea.emitting = lineasActivas;
+        }
+        nivelTurboPrevio = nivelTurbo;
 
         // Reflejos: la sonda sigue a la combi sin girar y se actualiza cada cierto tiempo
         if (sonda != null)
@@ -245,6 +358,234 @@ public class EfectosCombi : MonoBehaviour
 
         ps.Play();
         return ps;
+    }
+
+    Color ColorNivel(int nivel)
+    {
+        switch (nivel)
+        {
+            case 1: return colorNivel1;
+            case 2: return colorNivel2;
+            case 3: return colorNivel3;
+            default: return colorChispaInicial;
+        }
+    }
+
+    // Material brillante (aditivo) basado en el material del humo
+    Material CrearMaterialBrillo(Material baseMat, float intensidad)
+    {
+        var m = new Material(baseMat);
+        m.name = "Brillo (se crea al jugar)";
+        if (m.HasProperty("_SrcBlend")) m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        if (m.HasProperty("_DstBlend")) m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
+        if (m.HasProperty("_ZWrite")) m.SetFloat("_ZWrite", 0f);
+        Color tinte = new Color(intensidad, intensidad, intensidad, 1f);
+        if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", tinte);
+        else if (m.HasProperty("_Color")) m.SetColor("_Color", tinte);
+        return m;
+    }
+
+    GameObject NuevoEmisor(string nombre, Vector3 posLocal, Vector3 direccionLocal)
+    {
+        var go = new GameObject(nombre);
+        go.transform.SetParent(transform, false);
+        go.transform.localPosition = posLocal;
+        go.transform.localRotation = Quaternion.LookRotation(direccionLocal, Vector3.up);
+        return go;
+    }
+
+    // Se desvanece de blanco opaco a transparente
+    Gradient GradienteDesvanece(float alphaInicial)
+    {
+        var g = new Gradient();
+        g.SetKeys(
+            new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+            new[] { new GradientAlphaKey(alphaInicial, 0f), new GradientAlphaKey(0f, 1f) });
+        return g;
+    }
+
+    // Chispas largas y brillantes que salen de las llantas al derrapar
+    ParticleSystem CrearChispas(string nombre, Vector3 posLocal, Vector3 direccionLocal, Material material)
+    {
+        var go = NuevoEmisor(nombre, posLocal, direccionLocal);
+        var ps = go.AddComponent<ParticleSystem>();
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+        var main = ps.main;
+        main.duration = 1f;
+        main.loop = true;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.25f, 0.5f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(4f, 9f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.1f, 0.18f);
+        main.startColor = Color.white;
+        main.gravityModifier = 1.4f;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.scalingMode = ParticleSystemScalingMode.Shape;   // el tamano no depende de la escala de la combi
+        main.maxParticles = 400;
+
+        var em = ps.emission;
+        em.rateOverTime = 0f;
+
+        var shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Cone;
+        shape.angle = 32f;
+        shape.radius = 0.05f;
+
+        var col = ps.colorOverLifetime;
+        col.enabled = true;
+        col.color = GradienteDesvanece(1f);
+
+        var tam = ps.sizeOverLifetime;
+        tam.enabled = true;
+        tam.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 1f, 1f, 0.25f));
+
+        var r = go.GetComponent<ParticleSystemRenderer>();
+        r.sharedMaterial = material;
+        r.renderMode = ParticleSystemRenderMode.Stretch;   // chispas alargadas
+        r.lengthScale = 3.5f;
+        r.velocityScale = 0.1f;
+        r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+        ps.Play();
+        return ps;
+    }
+
+    // Resplandor de color en la llanta: es el que dice en que nivel va el turbo
+    ParticleSystem CrearBrillo(string nombre, Vector3 posLocal, Material material)
+    {
+        var go = NuevoEmisor(nombre, posLocal, Vector3.forward);
+        var ps = go.AddComponent<ParticleSystem>();
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+        var main = ps.main;
+        main.duration = 1f;
+        main.loop = true;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.12f, 0.2f);
+        main.startSpeed = 0f;
+        main.startSize = 0.8f;
+        main.startColor = Color.white;
+        main.simulationSpace = ParticleSystemSimulationSpace.Local;
+        main.scalingMode = ParticleSystemScalingMode.Shape;
+        main.maxParticles = 60;
+
+        var em = ps.emission;
+        em.rateOverTime = 0f;
+
+        var shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Sphere;
+        shape.radius = 0.02f;
+
+        var col = ps.colorOverLifetime;
+        col.enabled = true;
+        col.color = GradienteDesvanece(0.9f);
+
+        var tam = ps.sizeOverLifetime;
+        tam.enabled = true;
+        tam.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 0.8f, 1f, 1.3f));
+
+        var r = go.GetComponent<ParticleSystemRenderer>();
+        r.sharedMaterial = material;
+        r.renderMode = ParticleSystemRenderMode.Billboard;
+        r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+        ps.Play();
+        return ps;
+    }
+
+    // Llama del turbo, sale hacia atras desde una esquina de la combi
+    ParticleSystem CrearLlama(string nombre, Vector3 posLocal, Vector3 direccionLocal, Material material)
+    {
+        var go = NuevoEmisor(nombre, posLocal, direccionLocal);
+        var ps = go.AddComponent<ParticleSystem>();
+        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+        var main = ps.main;
+        main.duration = 1f;
+        main.loop = true;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.18f, 0.32f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(7f, 11f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.5f, 0.8f);
+        main.startColor = Color.white;
+        main.gravityModifier = 0f;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.scalingMode = ParticleSystemScalingMode.Shape;
+        main.maxParticles = 300;
+
+        var em = ps.emission;
+        em.rateOverTime = 0f;
+
+        var shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Cone;
+        shape.angle = 6f;
+        shape.radius = 0.08f;
+
+        var tam = ps.sizeOverLifetime;
+        tam.enabled = true;
+        tam.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 1f, 1f, 0.2f));
+
+        var col = ps.colorOverLifetime;
+        col.enabled = true;
+        col.color = GradienteDesvanece(1f);   // se reemplaza segun el nivel (AplicarEstiloLlama)
+
+        var r = go.GetComponent<ParticleSystemRenderer>();
+        r.sharedMaterial = material;
+        r.renderMode = ParticleSystemRenderMode.Billboard;
+        r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+        ps.Play();
+        return ps;
+    }
+
+    // Color, tamano y fuerza de la llama segun el nivel del turbo
+    void AplicarEstiloLlama(ParticleSystem ps, int nivel)
+    {
+        Color c = ColorNivel(nivel);
+        Color nucleo = Color.Lerp(Color.white, c, 0.25f);   // centro caliente, casi blanco
+
+        var col = ps.colorOverLifetime;
+        var grad = new Gradient();
+        grad.SetKeys(
+            new[] { new GradientColorKey(nucleo, 0f), new GradientColorKey(c, 0.45f), new GradientColorKey(c, 1f) },
+            new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0.8f, 0.5f), new GradientAlphaKey(0f, 1f) });
+        col.color = grad;
+
+        var main = ps.main;
+        float tam = 0.45f + 0.2f * nivel;
+        main.startSize = new ParticleSystem.MinMaxCurve(tam * 0.8f, tam * 1.2f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(6f + 2f * nivel, 10f + 3f * nivel);
+    }
+
+    // Linea luminosa que deja una estela detras de la combi (rojo, naranja y amarillo)
+    TrailRenderer CrearLinea(Vector3 posLocal, Material material)
+    {
+        var go = new GameObject("Linea de Velocidad");
+        go.transform.SetParent(transform, false);
+        go.transform.localPosition = posLocal;
+
+        var tr = go.AddComponent<TrailRenderer>();
+        tr.sharedMaterial = material;
+        tr.time = 0.45f;
+        tr.minVertexDistance = 0.15f;
+        tr.alignment = LineAlignment.View;
+        tr.textureMode = LineTextureMode.Stretch;
+        tr.numCapVertices = 3;
+        tr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        tr.receiveShadows = false;
+        tr.widthCurve = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f, 0f));
+        tr.widthMultiplier = 0.28f;
+
+        var g = new Gradient();
+        g.SetKeys(
+            new[]
+            {
+                new GradientColorKey(new Color(1f, 0.92f, 0.35f), 0f),    // amarillo
+                new GradientColorKey(new Color(1f, 0.5f, 0.1f), 0.45f),   // naranja
+                new GradientColorKey(new Color(0.95f, 0.12f, 0.05f), 1f)  // rojo
+            },
+            new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0.7f, 0.5f), new GradientAlphaKey(0f, 1f) });
+        tr.colorGradient = g;
+        tr.emitting = false;
+        return tr;
     }
 
     void CrearSondaReflejos(Bounds caja)
